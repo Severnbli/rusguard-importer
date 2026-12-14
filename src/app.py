@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""RusGuard Importer — единое приложение: добавление ключей и создание профилей в RusGuard
+"""RusGuard Importer – единое приложение: добавление ключей и создание профилей в RusGuard
 (+ карточки в Access). Запуск: python app.py"""
 
 from __future__ import annotations
@@ -28,17 +28,23 @@ from keys import KEY_FORMATS, format_key, parse_keys, reformat_keys
 from sheets import Entry
 
 _MODES = {
-    sheets.MODE_ADD: "Редактирование профиля",
-    sheets.MODE_NEW: "Создание профиля",
+    sheets.MODE_NEW: "Создание",
+    sheets.MODE_ADD: "Редактирование",
     sheets.MODE_ACCESS: "Access-база",
 }
 _STATUS = {
-    importer.OK: ("Готово", "#1a7f37"),
-    importer.FAILED_TO_START: ("Не удалось начать — см. лог", "#b91c1c"),
-    importer.PROBLEMS: ("Есть проблемы — см. лог", "#b45309"),
+    importer.OK: ("Готово", theme.OK),
+    importer.FAILED_TO_START: ("Не удалось начать. См. журнал.", theme.ERR),
+    importer.PROBLEMS: ("Есть проблемы. См. журнал.", theme.WARN),
 }
 _NO_ACCESS_MSG = "Создание Access-базы доступно только в Windows"
 _IMAGE_TYPES = [("Изображения", "*.jpg *.jpeg *.png *.bmp *.gif *.tif *.tiff *.webp"), ("Все файлы", "*.*")]
+_PHOTO_SIZE = (96, 128)
+_EMPTY_HINT = {
+    sheets.MODE_NEW: "Добавьте строку или загрузите список из Excel.",
+    sheets.MODE_ADD: "Найдите сотрудника в БД или загрузите список из Excel.",
+    sheets.MODE_ACCESS: "Найдите сотрудников в БД для выгрузки карточек.",
+}
 
 
 @dataclass
@@ -52,7 +58,7 @@ class Workspace:
 
 
 class SearchDialog(tk.Toplevel):
-    """Поиск сотрудников по ФИО/ключу или по группе; result — выбранные (id, ФИО, должность, ключи)."""
+    """Поиск сотрудников по ФИО, ключу или по группе."""
 
     def __init__(self, parent, cfg: dict, key_format: str, groups: list):
         super().__init__(parent)
@@ -114,7 +120,7 @@ class SearchDialog(tk.Toplevel):
         self.found = found
         self.listbox.delete(0, "end")
         for _id, fio, position, keys in found:
-            line = fio + (f" — {position}" if position else "")
+            line = fio + (f" – {position}" if position else "")
             if keys:
                 line += "   [ключи: " + ", ".join(str(k) for k in keys) + "]"
             self.listbox.insert("end", line)
@@ -230,10 +236,15 @@ class App:
         self._loading = False
         self._thumb = None
 
+        pad = theme.px
+        brand = ttk.Frame(root, style="Brand.TFrame", padding=(pad(24), pad(14)))
+        brand.pack(fill="x")
+        ttk.Label(brand, text="RusGuard Importer", style="Brand.TLabel").pack(side="left")
+
         notebook = ttk.Notebook(root)
-        notebook.pack(fill="both", expand=True, padx=12, pady=12)
-        main_tab, setup_tab = ttk.Frame(notebook, padding=14), ttk.Frame(notebook, padding=18)
-        notebook.add(main_tab, text="Импорт")
+        notebook.pack(fill="both", expand=True, padx=pad(16), pady=(pad(12), pad(14)))
+        main_tab, setup_tab = ttk.Frame(notebook, padding=pad(8)), ttk.Frame(notebook, padding=pad(12))
+        notebook.add(main_tab, text="Профили")
         notebook.add(setup_tab, text="Настройки")
         self._build_main(main_tab)
         self._build_setup(setup_tab)
@@ -250,7 +261,6 @@ class App:
         tab.rowconfigure(2, weight=1)
         pad = theme.px
 
-        # --- шапка: режим и формат ключей
         head = ttk.Frame(tab)
         head.grid(row=0, column=0, sticky="we")
         self.mode = tk.StringVar(value=sheets.MODE_NEW)
@@ -264,28 +274,24 @@ class App:
         fmt_box.bind("<<ComboboxSelected>>", lambda e: self._on_format_change())
         ttk.Label(head, text="Формат ключей:", style="Muted.TLabel").pack(side="right", padx=(0, 8))
 
-        # --- панель инструментов
         bar = ttk.Frame(tab)
         bar.grid(row=1, column=0, sticky="we", pady=(pad(12), pad(8)))
-        self.btn_add = ttk.Button(bar, text="+ Добавить строку", command=self._on_add_row)
-        self.btn_find = ttk.Button(bar, text="Найти в БД…", command=self._on_find)
-        self.btn_add.pack(side="left")
-        self.btn_find.pack(side="left")
-        ttk.Button(bar, text="Удалить", style="Danger.TButton", command=self._on_delete).pack(
-            side="left", padx=(6, 0))
-        ttk.Button(bar, text="Очистить таблицу", style="Danger.TButton", command=self._on_clear_all).pack(
-            side="left", padx=(6, 0))
+        primary_action = ttk.Frame(bar)
+        primary_action.pack(side="left")
+        self.btn_add = ttk.Button(primary_action, text="+ Добавить строку", command=self._on_add_row)
+        self.btn_find = ttk.Button(primary_action, text="Найти в БД…", command=self._on_find)
+        self.btn_delete = ttk.Button(bar, text="Удалить строку", style="Danger.TButton", command=self._on_delete)
+        self.btn_delete.pack(side="left", padx=(pad(6), 0))
+        self.btn_clear_all = ttk.Button(bar, text="Очистить список", style="Danger.TButton",
+                                        command=self._on_clear_all)
+        self.btn_clear_all.pack(side="left", padx=(pad(6), 0))
         ttk.Button(bar, text="Обновить списки", command=lambda: self._load_lookups_async(True)).pack(
             side="right")
         self.btn_template = ttk.Button(bar, text="Шаблон Excel…", command=self._on_save_template)
         self.btn_template.pack(side="right", padx=6)
         self.btn_xlsx = ttk.Button(bar, text="Из Excel…", command=self._on_load_xlsx)
         self.btn_xlsx.pack(side="right")
-        self.lookup_status = tk.StringVar()
-        ttk.Label(bar, textvariable=self.lookup_status, style="Muted.TLabel").pack(
-            side="right", padx=(0, pad(8)))
 
-        # --- вертикальный разделитель: сверху таблица+карточка, снизу запуск и лог
         vpane = ttk.PanedWindow(tab, orient="vertical")
         vpane.grid(row=2, column=0, sticky="nsew")
         hpane = ttk.PanedWindow(vpane, orient="horizontal")
@@ -293,8 +299,17 @@ class App:
 
         tree_card = ttk.Frame(hpane, style="Card.TFrame")
         tree_card.columnconfigure(0, weight=1)
-        tree_card.rowconfigure(0, weight=1)
+        tree_card.rowconfigure(1, weight=1)
         hpane.add(tree_card, weight=3)
+        table_head = ttk.Frame(tree_card, style="Panel.TFrame", padding=(pad(12), pad(8)))
+        table_head.grid(row=0, column=0, columnspan=2, sticky="ew")
+        ttk.Label(table_head, text="Список профилей", style="CardTitle.TLabel").pack(side="left")
+        self.row_count = tk.StringVar()
+        ttk.Label(table_head, textvariable=self.row_count, style="CardMuted.TLabel").pack(
+            side="left", padx=pad(12))
+        self.lookup_status = tk.StringVar()
+        ttk.Label(table_head, textvariable=self.lookup_status, style="CardMuted.TLabel").pack(side="right")
+
         cols = ("fio", "keys", "position", "group", "photo")
         self.tree = ttk.Treeview(tree_card, columns=cols, show="headings", selectmode="browse")
         for col, title in (("fio", "ФИО"), ("keys", "Ключи"), ("position", "Должность"),
@@ -304,8 +319,9 @@ class App:
         self.tree.tag_configure("odd", background=theme.ZEBRA)
         sb = ttk.Scrollbar(tree_card, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
-        self.tree.grid(row=0, column=0, sticky="nsew", padx=1, pady=1)
-        sb.grid(row=0, column=1, sticky="ns")
+        self.tree.grid(row=1, column=0, sticky="nsew", padx=1, pady=1)
+        sb.grid(row=1, column=1, sticky="ns")
+        self.empty_hint = ttk.Label(tree_card, style="CardMuted.TLabel", justify="center")
         self.tree.bind("<<TreeviewSelect>>", lambda e: self._load_selected())
         self.tree.bind("<Configure>", self._fit_columns)
         for seq in ("<Button-1>", "<Double-Button-1>"):
@@ -313,7 +329,7 @@ class App:
 
         panel_outer = ttk.Frame(hpane, style="Card.TFrame")
         hpane.add(panel_outer, weight=1)
-        panel_canvas = tk.Canvas(panel_outer, background=theme.CARD, highlightthickness=0, width=pad(340))
+        panel_canvas = tk.Canvas(panel_outer, background=theme.CARD, highlightthickness=0, width=pad(310))
         panel_scroll = ttk.Scrollbar(panel_outer, orient="vertical", command=panel_canvas.yview)
         panel_canvas.configure(yscrollcommand=panel_scroll.set)
         panel_scroll.pack(side="right", fill="y")
@@ -328,43 +344,44 @@ class App:
         ttk.Label(panel, textvariable=self.panel_title, style="CardTitle.TLabel").grid(
             row=0, column=0, sticky="w", pady=(0, pad(10)))
 
-        photo_frame = ttk.Frame(panel, style="Photo.TFrame", width=pad(180), height=pad(240))
-        photo_frame.grid(row=1, column=0, pady=(0, pad(8)))
-        photo_frame.grid_propagate(False)
-        photo_frame.pack_propagate(False)
-        self.thumb_label = ttk.Label(photo_frame, text="нет фото", style="Photo.TLabel")
-        self.thumb_label.pack(fill="both", expand=True)
-        photo_btns = ttk.Frame(panel, style="Panel.TFrame")
-        photo_btns.grid(row=2, column=0, sticky="we", pady=(0, pad(12)))
-        self.btn_pick = ttk.Button(photo_btns, text="Выбрать фото…", command=self._on_pick_photo)
-        self.btn_pick.pack(fill="x")
-        self.btn_clear = ttk.Button(photo_btns, text="Убрать фото", command=self._on_clear_photo)
-        self.btn_clear.pack(fill="x", pady=(4, 0))
-        self.btn_export = ttk.Button(photo_btns, text="Сохранить фото в файл…", command=self._on_export_photo)
-        self.btn_export.pack(fill="x", pady=(4, 0))
-
         self.v_name, self.v_keys = tk.StringVar(), tk.StringVar()
         self.v_pos, self.v_grp = tk.StringVar(), tk.StringVar()
         field_pad = (2, pad(10))
-        ttk.Label(panel, text="ФИО", style="Card.TLabel").grid(row=3, column=0, sticky="w")
+        ttk.Label(panel, text="ФИО", style="Card.TLabel").grid(row=1, column=0, sticky="w")
         self.e_name = ttk.Entry(panel, textvariable=self.v_name)
-        self.e_name.grid(row=4, column=0, sticky="we", pady=field_pad)
-        self.lbl_keys = ttk.Label(panel, style="Card.TLabel", text="Ключ(и) — через запятую")
-        self.lbl_keys.grid(row=5, column=0, sticky="w")
+        self.e_name.grid(row=2, column=0, sticky="ew", pady=field_pad)
+        ttk.Label(panel, text="Ключи (через запятую)", style="Card.TLabel").grid(row=3, column=0, sticky="w")
         self.e_keys = ttk.Entry(panel, textvariable=self.v_keys)
-        self.e_keys.grid(row=6, column=0, sticky="we", pady=field_pad)
-        ttk.Label(panel, text="Должность", style="Card.TLabel").grid(row=8, column=0, sticky="w")
+        self.e_keys.grid(row=4, column=0, sticky="ew", pady=field_pad)
+        ttk.Label(panel, text="Должность", style="Card.TLabel").grid(row=5, column=0, sticky="w")
         self.c_pos = ttk.Combobox(panel, textvariable=self.v_pos)
-        self.c_pos.grid(row=9, column=0, sticky="we", pady=field_pad)
-        ttk.Label(panel, text="Группа", style="Card.TLabel").grid(row=10, column=0, sticky="w")
+        self.c_pos.grid(row=6, column=0, sticky="ew", pady=field_pad)
+        ttk.Label(panel, text="Группа", style="Card.TLabel").grid(row=7, column=0, sticky="w")
         self.c_grp = ttk.Combobox(panel, textvariable=self.v_grp)
-        self.c_grp.grid(row=11, column=0, sticky="we", pady=(2, 0))
+        self.c_grp.grid(row=8, column=0, sticky="ew", pady=field_pad)
+
+        photo_row = ttk.Frame(panel, style="Panel.TFrame")
+        photo_row.grid(row=9, column=0, sticky="ew")
+        photo_row.columnconfigure(1, weight=1)
+        photo_frame = ttk.Frame(photo_row, style="Photo.TFrame", width=pad(_PHOTO_SIZE[0]),
+                                height=pad(_PHOTO_SIZE[1]))
+        photo_frame.grid(row=0, column=0, padx=(0, pad(8)), sticky="n")
+        photo_frame.pack_propagate(False)
+        self.thumb_label = ttk.Label(photo_frame, text="Нет фото", style="Photo.TLabel", anchor="center")
+        self.thumb_label.pack(fill="both", expand=True)
+        photo_btns = ttk.Frame(photo_row, style="Panel.TFrame")
+        photo_btns.grid(row=0, column=1, sticky="new")
+        self.btn_pick = ttk.Button(photo_btns, text="Выбрать фото…", command=self._on_pick_photo)
+        self.btn_pick.pack(fill="x")
+        self.btn_clear = ttk.Button(photo_btns, text="Убрать фото", command=self._on_clear_photo)
+        self.btn_clear.pack(fill="x", pady=(pad(4), 0))
+        self.btn_export = ttk.Button(photo_btns, text="Сохранить фото…", command=self._on_export_photo)
+        self.btn_export.pack(fill="x", pady=(pad(4), 0))
         self.btn_revert = ttk.Button(panel, text="Откатить к данным из БД", command=self._on_revert)
-        self.btn_revert.grid(row=12, column=0, sticky="we", pady=(pad(14), 0))
+        self.btn_revert.grid(row=10, column=0, sticky="ew", pady=(pad(10), 0))
         for var in (self.v_name, self.v_keys, self.v_pos, self.v_grp):
             var.trace_add("write", lambda *a: self._on_edit())
 
-        # --- нижняя часть: параметры, запуск, лог
         bottom = ttk.Frame(vpane)
         bottom.columnconfigure(0, weight=1)
         bottom.rowconfigure(2, weight=1)
@@ -374,7 +391,7 @@ class App:
         opts.grid(row=0, column=0, sticky="we", pady=(pad(10), 0))
         self.dry_run = tk.BooleanVar(value=True)
         self.allow_partial = tk.BooleanVar()
-        self.chk_dry = ttk.Checkbutton(opts, text="Dry-run (проверить, ничего не сохранять)",
+        self.chk_dry = ttk.Checkbutton(opts, text="Dry-run (только проверка)",
                                        variable=self.dry_run)
         self.chk_dry.grid(row=0, column=0, sticky="w")
         self.chk_partial = ttk.Checkbutton(opts, text="Сохранять валидные строки при ошибках в других",
@@ -391,17 +408,18 @@ class App:
         self.status_label = ttk.Label(run_row, textvariable=self.status, style="Muted.TLabel")
         self.status_label.pack(side="left", padx=14)
 
+        ttk.Label(run_row, text="Журнал операций", style="Muted.TLabel").pack(side="right")
         self.log_text = scrolledtext.ScrolledText(
-            bottom, height=5, wrap="word", state="disabled", relief="flat", borderwidth=0,
+            bottom, height=4, wrap="word", state="disabled", relief="flat", borderwidth=0,
             background=theme.CARD, highlightthickness=1, highlightbackground=theme.BORDER,
             font=(theme.MONO_FAMILY, max(8, theme.font(-1)[1])), padx=8, pady=6,
         )
         self.log_text.grid(row=2, column=0, sticky="nsew")
         self._refresh_mode()
-        self._load_selected()
+        self._rebuild_tree()
 
-    # ширина столбцов — фиксированные доли ширины таблицы
-    _COL_PERCENT = (("fio", 0.38), ("keys", 0.22), ("position", 0.17), ("group", 0.15), ("photo", 0.08))
+    # Ширина столбцов задаётся долями ширины таблицы.
+    _COL_PERCENT = (("fio", 0.31), ("keys", 0.19), ("position", 0.22), ("group", 0.15), ("photo", 0.13))
 
     def _fit_columns(self, event):
         total = max(event.width - 4, 300)
@@ -415,17 +433,22 @@ class App:
     def _refresh_mode(self):
         mode = self._active_mode
         new, view = mode == sheets.MODE_NEW, mode == sheets.MODE_ACCESS
-        self.btn_add.configure(state="normal" if new else "disabled")
-        self.btn_find.configure(state="disabled" if new else "normal")
+        self.btn_add.pack_forget()
+        self.btn_find.pack_forget()
+        (self.btn_add if new else self.btn_find).pack()
         for w in (self.btn_xlsx, self.btn_template, self.chk_dry, self.chk_partial):
             w.configure(state="disabled" if view else "normal")
-        self.panel_title.set("Новый профиль" if new else "Карточка (только просмотр)" if view
-                             else "Редактирование профиля")
+        self.panel_title.set("Новый профиль" if new else "Карточка для Access" if view else "Данные профиля")
+        self.empty_hint.configure(text=_EMPTY_HINT[mode])
+        self.btn_clear.configure(text="Убрать фото" if new else "Вернуть исходное")
+        self._refresh_run_button()
+
+    def _refresh_run_button(self):
+        view = self._active_mode == sheets.MODE_ACCESS
         self.run_button.configure(
             text="Создать Access-базу…" if view else "Импортировать",
             state="disabled" if self.busy or (view and os.name != "nt") else "normal",
         )
-        self.btn_clear.configure(text="Убрать фото" if new else "Вернуть исходное фото")
 
     def _on_mode_change(self):
         mode = self.mode.get()
@@ -464,6 +487,12 @@ class App:
         if select is not None and 0 <= select < len(self.entries):
             self.tree.selection_set(str(select))
             self.tree.see(str(select))
+        self.row_count.set(f"Строк: {len(self.entries)}")
+        self.btn_clear_all.configure(state="normal" if self.entries else "disabled")
+        if self.entries:
+            self.empty_hint.place_forget()
+        else:
+            self.empty_hint.place(in_=self.tree, relx=0.5, rely=0.5, anchor="center")
         self._load_selected()
 
     @staticmethod
@@ -487,6 +516,7 @@ class App:
         finally:
             self._loading = False
         has = idx is not None
+        self.btn_delete.configure(state="normal" if has else "disabled")
         view = self._active_mode == sheets.MODE_ACCESS
         editable = has and not view
         from_db = has and self.entries[idx].employee_id is not None
@@ -513,7 +543,7 @@ class App:
     def _bind_wheel(self, outer, canvas):
         """Колесо мыши прокручивает панель, пока указатель над ней."""
         def on_wheel(event):
-            if not str(event.widget).startswith(str(outer)):
+            if not str(event.widget).startswith(f"{outer}."):
                 return
             bbox = canvas.bbox("all")
             if not bbox or bbox[3] <= canvas.winfo_height():
@@ -559,15 +589,15 @@ class App:
         self.btn_export.configure(state="normal" if photo else "disabled")
         if not photo:
             self._thumb = None
-            self.thumb_label.configure(image="", text="нет фото")
+            self.thumb_label.configure(image="", text="Нет фото")
             return
         try:
             im = Image.open(io.BytesIO(photo))
-            im.thumbnail((theme.px(180), theme.px(240)))
+            im.thumbnail(tuple(theme.px(side) for side in _PHOTO_SIZE))
             self._thumb = ImageTk.PhotoImage(im)
         except Exception:
             self._thumb = None
-            self.thumb_label.configure(image="", text="фото не читается")
+            self.thumb_label.configure(image="", text="Ошибка фото")
             return
         self.thumb_label.configure(image=self._thumb, text="")
 
@@ -638,7 +668,7 @@ class App:
         idx = self._selected_index()
         if idx is not None:
             e = self.entries[idx]
-            e.photo = e.photo_original  # у нового профиля исходного нет — фото убирается
+            e.photo = e.photo_original
             self.tree.item(str(idx), values=self._tree_values(e))
             self._show_thumb(e.photo)
 
@@ -748,49 +778,60 @@ class App:
 
     # ------------------------------------------------------------------ setup tab
     def _build_setup(self, tab: ttk.Frame):
-        tab.columnconfigure(0, weight=1)
+        pad = theme.px
+        tab.columnconfigure((0, 1), weight=1, uniform="settings")
         self.vars = {}
 
-        def section(title, fields, row):
-            box = ttk.LabelFrame(tab, text=title, padding=12)
-            box.grid(row=row, column=0, sticky="we", pady=(0, 10))
+        def section(parent, title, fields):
+            box = ttk.LabelFrame(parent, text=title, padding=pad(14))
+            box.pack(fill="x", pady=(0, pad(12)))
             box.columnconfigure(1, weight=1)
             for r, (key, label) in enumerate(fields):
                 self.vars[key] = tk.StringVar(value=str(self.cfg[key]))
-                ttk.Label(box, text=label).grid(row=r, column=0, sticky="w", pady=4, padx=(0, 12))
+                ttk.Label(box, text=label, style="Card.TLabel").grid(
+                    row=r, column=0, sticky="w", pady=pad(4), padx=(0, pad(12)))
                 ttk.Entry(box, textvariable=self.vars[key], show="*" if key == "password" else "",
-                          width=36).grid(row=r, column=1, sticky="w")
+                          width=16).grid(row=r, column=1, sticky="ew", pady=pad(3))
             return box
 
-        section("Подключение к БД RusGuard", [
+        connection = ttk.Frame(tab, padding=(0, 0, pad(8), 0))
+        connection.grid(row=0, column=0, sticky="new")
+        preferences = ttk.Frame(tab, padding=(pad(8), 0, 0, 0))
+        preferences.grid(row=0, column=1, sticky="new")
+
+        section(connection, "Подключение к БД RusGuard", [
             ("host", "Хост"), ("port", "Порт"), ("dbname", "База данных"),
             ("user", "Пользователь"), ("password", "Пароль"),
-        ], 0)
-        section("Фото и интерфейс", [
-            ("photo_max_side", "Макс. сторона фото, px"),
-            ("ui_scale", "Масштаб интерфейса, % (после перезапуска)"),
-        ], 1)
-        access = section("Access", [
+        ])
+        access = section(connection, "Access", [
             ("access_table", "Таблица"), ("access_max_photo_dimension", "Макс. размер фото, px"),
-        ], 2)
+        ])
         self.vars["access_position_case"] = tk.StringVar(value=self.cfg["access_position_case"])
-        ttk.Label(access, text="Регистр должности").grid(row=2, column=0, sticky="w", pady=4, padx=(0, 12))
+        ttk.Label(access, text="Регистр должности", style="Card.TLabel").grid(
+            row=2, column=0, sticky="w", pady=pad(4), padx=(0, pad(12)))
         ttk.Combobox(access, textvariable=self.vars["access_position_case"], values=["lower", "asis"],
-                     state="readonly", width=10).grid(row=2, column=1, sticky="w")
+                     state="readonly", width=10).grid(row=2, column=1, sticky="ew", pady=pad(3))
 
-        keys_box = ttk.LabelFrame(tab, text="Ключи", padding=12)
-        keys_box.grid(row=3, column=0, sticky="we", pady=(0, 10))
+        interface = section(preferences, "Фото и интерфейс", [
+            ("photo_max_side", "Макс. сторона фото, px"),
+            ("ui_scale", "Масштаб интерфейса, %"),
+        ])
+        ttk.Label(interface, text="Масштаб применяется после перезапуска.", style="CardMuted.TLabel").grid(
+            row=2, column=0, columnspan=2, sticky="w", pady=(pad(4), 0))
+
+        keys_box = section(preferences, "Ключи", [])
         self.default_format = tk.StringVar(value=KEY_FORMATS.get(self.cfg["key_format"], KEY_FORMATS["dec"]))
-        ttk.Label(keys_box, text="Формат по умолчанию").grid(row=0, column=0, sticky="w", padx=(0, 12))
+        ttk.Label(keys_box, text="Формат по умолчанию", style="Card.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, pad(12)))
         ttk.Combobox(keys_box, textvariable=self.default_format, values=list(KEY_FORMATS.values()),
-                     state="readonly", width=32).grid(row=0, column=1, sticky="w")
+                     state="readonly", width=15).grid(row=0, column=1, sticky="ew")
 
         row = ttk.Frame(tab)
-        row.grid(row=4, column=0, sticky="w")
+        row.grid(row=1, column=0, columnspan=2, sticky="ew")
         ttk.Button(row, text="Сохранить", style="Accent.TButton", command=self._on_save_settings).pack(side="left")
-        ttk.Button(row, text="Проверить подключение", command=self._on_test).pack(side="left", padx=8)
+        ttk.Button(row, text="Проверить подключение", command=self._on_test).pack(side="left", padx=pad(8))
         ttk.Label(tab, text=f"Файл настроек: {settings.settings_path()}", style="Muted.TLabel").grid(
-            row=5, column=0, sticky="w", pady=(10, 0))
+            row=2, column=0, columnspan=2, sticky="w", pady=(pad(10), 0))
 
     def _collect_settings(self) -> dict:
         cfg = dict(self.cfg)
@@ -844,7 +885,7 @@ class App:
 
     def _begin_run(self, mode, text):
         self.busy = True
-        self._refresh_mode()
+        self._refresh_run_button()
         self._set_run_status(mode, text)
         self.workspaces[mode].log.clear()
         self._write_log("", clear=True)
@@ -879,7 +920,7 @@ class App:
                 elif kind == "done":
                     mode, code = payload
                     self.busy = False
-                    self._refresh_mode()
+                    self._refresh_run_button()
                     self._set_run_status(mode, *_STATUS.get(code, ("Завершено", theme.MUTED)))
                 elif kind == "lookups":
                     request, lookups = payload
