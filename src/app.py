@@ -10,6 +10,8 @@ import os
 import queue
 import threading
 import tkinter as tk
+from copy import deepcopy
+from dataclasses import dataclass, field
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 from PIL import Image, ImageTk
@@ -37,6 +39,16 @@ _STATUS = {
 }
 _NO_ACCESS_MSG = "Создание Access-базы доступно только в Windows"
 _IMAGE_TYPES = [("Изображения", "*.jpg *.jpeg *.png *.bmp *.gif *.tif *.tiff *.webp"), ("Все файлы", "*.*")]
+
+
+@dataclass
+class Workspace:
+    key_format: str
+    entries: list[Entry] = field(default_factory=list)
+    selection: int | None = None
+    scroll: float = 0.0
+    status: tuple[str, str] = ("Готово к запуску", theme.MUTED)
+    log: list[str] = field(default_factory=list)
 
 
 class SearchDialog(tk.Toplevel):
@@ -204,12 +216,19 @@ class App:
         self.cfg = settings.load()
         self.queue: "queue.Queue" = queue.Queue()
         self.busy = False
-        self.entries: list = []
+        key_format = self.cfg["key_format"]
+        if key_format not in KEY_FORMATS:
+            key_format = "dec"
+        self.workspaces = {mode: Workspace(key_format) for mode in _MODES}
+        self.workspaces[sheets.MODE_ACCESS].status = (
+            (_NO_ACCESS_MSG, theme.MUTED) if os.name != "nt" else ("Готово к запуску", theme.MUTED)
+        )
+        self._active_mode = sheets.MODE_NEW
         self.positions: list = []
         self.groups: list = []
+        self._lookup_request = 0
         self._loading = False
         self._thumb = None
-        self._prev_mode = sheets.MODE_NEW
 
         notebook = ttk.Notebook(root)
         notebook.pack(fill="both", expand=True, padx=12, pady=12)
@@ -220,6 +239,10 @@ class App:
         self._build_setup(setup_tab)
         self._load_lookups_async()
         root.after(80, self._poll)
+
+    @property
+    def entries(self) -> list[Entry]:
+        return self.workspaces[self._active_mode].entries
 
     # ------------------------------------------------------------------ main tab
     def _build_main(self, tab: ttk.Frame):
@@ -234,11 +257,10 @@ class App:
         for value, text in _MODES.items():
             ttk.Radiobutton(head, text=text, value=value, variable=self.mode, style="Seg.Toolbutton",
                             command=self._on_mode_change).pack(side="left", padx=(0, 2))
-        self.key_format = tk.StringVar(value=KEY_FORMATS.get(self.cfg["key_format"], KEY_FORMATS["dec"]))
+        self.key_format = tk.StringVar(value=KEY_FORMATS[self._key_format_code()])
         fmt_box = ttk.Combobox(head, textvariable=self.key_format, values=list(KEY_FORMATS.values()),
                                state="readonly", width=26)
         fmt_box.pack(side="right")
-        self._prev_format = self._key_format_code()
         fmt_box.bind("<<ComboboxSelected>>", lambda e: self._on_format_change())
         ttk.Label(head, text="Формат ключей:", style="Muted.TLabel").pack(side="right", padx=(0, 8))
 
@@ -259,6 +281,9 @@ class App:
         self.btn_template.pack(side="right", padx=6)
         self.btn_xlsx = ttk.Button(bar, text="Из Excel…", command=self._on_load_xlsx)
         self.btn_xlsx.pack(side="right")
+        self.lookup_status = tk.StringVar()
+        ttk.Label(bar, textvariable=self.lookup_status, style="Muted.TLabel").pack(
+            side="right", padx=(0, pad(8)))
 
         # --- вертикальный разделитель: сверху таблица+карточка, снизу запуск и лог
         vpane = ttk.PanedWindow(tab, orient="vertical")
@@ -388,7 +413,7 @@ class App:
             return "break"
 
     def _refresh_mode(self):
-        mode = self.mode.get()
+        mode = self._active_mode
         new, view = mode == sheets.MODE_NEW, mode == sheets.MODE_ACCESS
         self.btn_add.configure(state="normal" if new else "disabled")
         self.btn_find.configure(state="disabled" if new else "normal")
@@ -396,36 +421,39 @@ class App:
             w.configure(state="disabled" if view else "normal")
         self.panel_title.set("Новый профиль" if new else "Карточка (только просмотр)" if view
                              else "Редактирование профиля")
-        if view:
-            self.run_button.configure(text="Создать Access-базу…")
-            if os.name != "nt":
-                self.status.set(_NO_ACCESS_MSG)
-        else:
-            self.run_button.configure(text="Импортировать")
-            if self.status.get() == _NO_ACCESS_MSG:
-                self.status.set("Готово к запуску")
+        self.run_button.configure(
+            text="Создать Access-базу…" if view else "Импортировать",
+            state="disabled" if self.busy or (view and os.name != "nt") else "normal",
+        )
         self.btn_clear.configure(text="Убрать фото" if new else "Вернуть исходное фото")
 
     def _on_mode_change(self):
-        if self.entries and not messagebox.askyesno(
-                "Смена режима", "Таблица будет очищена. Продолжить?"):
-            self.mode.set(self._prev_mode)
+        mode = self.mode.get()
+        if mode == self._active_mode:
             return
-        self._prev_mode = self.mode.get()
-        self.entries = []
-        self._rebuild_tree()
+        previous = self.workspaces[self._active_mode]
+        previous.selection = self._selected_index()
+        previous.scroll = self.tree.yview()[0]
+        self._active_mode = mode
+        current = self.workspaces[mode]
+        self.key_format.set(KEY_FORMATS[current.key_format])
         self._refresh_mode()
+        self._rebuild_tree(select=current.selection)
+        self.tree.yview_moveto(current.scroll)
+        self._show_run_status(mode)
+        self._write_log("\n".join(current.log) + "\n" if current.log else "", clear=True)
 
     def _on_format_change(self):
-        new_fmt = self._key_format_code()
+        current = self.workspaces[self._active_mode]
+        old_fmt = current.key_format
+        current.key_format = next(k for k, v in KEY_FORMATS.items() if v == self.key_format.get())
         for e in self.entries:
             if e.employee_id and e.keys.strip():
-                e.keys = reformat_keys(e.keys, self._prev_format, new_fmt)
-        self._prev_format = new_fmt
+                e.keys = reformat_keys(e.keys, old_fmt, current.key_format)
         self._rebuild_tree(select=self._selected_index())
 
     def _key_format_code(self) -> str:
-        return next(k for k, v in KEY_FORMATS.items() if v == self.key_format.get())
+        return self.workspaces[self._active_mode].key_format
 
     # ------------------------------------------------------------------ table
     def _rebuild_tree(self, select: int = None):
@@ -459,7 +487,7 @@ class App:
         finally:
             self._loading = False
         has = idx is not None
-        view = self.mode.get() == sheets.MODE_ACCESS
+        view = self._active_mode == sheets.MODE_ACCESS
         editable = has and not view
         from_db = has and self.entries[idx].employee_id is not None
         for w in (self.e_name, self.e_keys, self.c_pos, self.c_grp, self.btn_pick, self.btn_clear):
@@ -574,7 +602,7 @@ class App:
 
     def _on_clear_all(self):
         if self.entries and messagebox.askyesno("Очистить таблицу", "Удалить все строки таблицы?"):
-            self.entries = []
+            self.entries.clear()
             self._rebuild_tree()
 
     def _on_delete(self):
@@ -626,11 +654,10 @@ class App:
             return
         self.entries.extend(loaded)
         self._rebuild_tree(select=len(self.entries) - 1)
-        self.status.set(f"Загружено строк из Excel: {len(loaded)}")
-        self.status_label.configure(foreground="#374151")
+        self._set_run_status(self._active_mode, f"Загружено строк из Excel: {len(loaded)}")
 
     def _on_save_template(self):
-        mode = self.mode.get()
+        mode = self._active_mode
         dest = filedialog.asksaveasfilename(
             title="Куда сохранить шаблон", defaultextension=".xlsx",
             initialfile="add_keys.xlsx" if mode == sheets.MODE_ADD else "new_profiles.xlsx",
@@ -647,7 +674,7 @@ class App:
             messagebox.showinfo("Шаблон", f"Файл создан: {dest}")
 
     def _on_run(self):
-        if self.mode.get() == sheets.MODE_ACCESS:
+        if self._active_mode == sheets.MODE_ACCESS:
             self._on_make_access()
         else:
             self._on_import()
@@ -658,7 +685,7 @@ class App:
         if os.name != "nt":
             messagebox.showinfo("Access", "Создание Access-базы доступно только в Windows.")
             return
-        entries = [e for e in self.entries if e.fullname.strip() and not e.fullname.startswith("#")]
+        entries = deepcopy([e for e in self.entries if e.fullname.strip() and not e.fullname.startswith("#")])
         if not entries:
             messagebox.showerror("Access", "В таблице нет строк для карточек.")
             return
@@ -666,48 +693,58 @@ class App:
                                             initialfile="cards.accdb", filetypes=[("Access", "*.accdb")])
         if not dest:
             return
-        self.busy = True
-        self.run_button.configure(state="disabled")
-        self.status.set("Создаю Access-базу…")
-        self.status_label.configure(foreground="#374151")
-        self.log_text.configure(state="normal")
-        self.log_text.delete("1.0", "end")
-        self.log_text.configure(state="disabled")
-        log = lambda m: self.queue.put(("line", m))
+        mode = self._active_mode
+        cfg = self.cfg.copy()
+        self._begin_run(mode, "Создаю Access-базу…")
+
+        def log(message):
+            self.queue.put(("line", (mode, message)))
 
         def worker():
             code = importer.OK
             try:
                 ids = [e.employee_id for e in entries if e.employee_id]
-                from_db = db.fetch_cards(self.cfg, ids) if ids else {}
+                from_db = db.fetch_cards(cfg, ids) if ids else {}
                 cards = []
                 for e in entries:
                     card = from_db.get(e.employee_id)
                     cards.append(card or {"fullname": e.fullname.strip(), "position": e.position.strip() or None,
                                           "photo": e.photo})
-                access_export.export_cards(dest, cards, self.cfg, log)
+                access_export.export_cards(dest, cards, cfg, log)
                 log(f"Готово: {dest} (карточек: {len(cards)})")
             except Exception as exc:
                 log(f"ОШИБКА Access: {exc}")
                 code = importer.FAILED_TO_START
-            self.queue.put(("done", code))
+            self.queue.put(("done", (mode, code)))
 
         threading.Thread(target=worker, daemon=True).start()
 
     # ------------------------------------------------------------------ lookups
     def _load_lookups_async(self, show_errors: bool = False):
+        self._lookup_request += 1
+        request = self._lookup_request
         if not self.cfg.get("dbname"):
+            self._set_lookups([], [])
             if show_errors:
                 messagebox.showinfo("Списки", "Сначала заполните подключение на вкладке «Настройки».")
             return
 
+        cfg = self.cfg.copy()
+        self.lookup_status.set("Загружаю списки…")
+
         def worker():
             try:
-                self.queue.put(("lookups", db.fetch_lookups(self.cfg)))
+                self.queue.put(("lookups", (request, db.fetch_lookups(cfg))))
             except Exception as exc:
-                self.queue.put(("lookups_error", (str(exc), show_errors)))
+                self.queue.put(("lookups_error", (request, str(exc), show_errors)))
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _set_lookups(self, positions, groups):
+        self.positions, self.groups = positions, groups
+        self.c_pos.configure(values=sorted({n for _, n in positions if n}))
+        self.c_grp.configure(values=sorted({n for _, n in groups if n}))
+        self.lookup_status.set("")
 
     # ------------------------------------------------------------------ setup tab
     def _build_setup(self, tab: ttk.Frame):
@@ -762,14 +799,17 @@ class App:
         return cfg
 
     def _on_save_settings(self):
-        self.cfg = self._collect_settings()
+        cfg = self._collect_settings()
         try:
-            settings.save(self.cfg)
+            settings.save(cfg)
         except OSError as exc:
             messagebox.showerror("Не удалось сохранить", str(exc))
             return
-        messagebox.showinfo("Настройки", "Сохранено.")
+        if any(self.cfg[key] != cfg[key] for key in ("host", "port", "dbname", "user", "password")):
+            self._set_lookups([], [])
+        self.cfg = cfg
         self._load_lookups_async()
+        messagebox.showinfo("Настройки", "Сохранено.")
 
     def _on_test(self):
         try:
@@ -783,56 +823,74 @@ class App:
     def _on_import(self):
         if self.busy:
             return
-        entries = list(self.entries)
+        entries = deepcopy(self.entries)
         if not entries:
             messagebox.showerror("Проверьте таблицу", "Таблица пуста.")
             return
-        args = (self.cfg, self.mode.get(), entries, self._key_format_code(),
+        mode = self._active_mode
+        args = (self.cfg.copy(), mode, entries, self._key_format_code(),
                 self.dry_run.get(), self.allow_partial.get())
-
-        self.busy = True
-        self.run_button.configure(state="disabled")
-        self.status.set("Выполняется…")
-        self.status_label.configure(foreground="#374151")
-        self.log_text.configure(state="normal")
-        self.log_text.delete("1.0", "end")
-        self.log_text.configure(state="disabled")
+        self._begin_run(mode, "Выполняется…")
 
         def worker():
             try:
-                code = importer.run_import(*args, log=lambda m: self.queue.put(("line", m)))
+                code = importer.run_import(*args, log=lambda m: self.queue.put(("line", (mode, m))))
             except Exception as exc:
-                self.queue.put(("line", f"НЕОЖИДАННАЯ ОШИБКА: {exc}"))
+                self.queue.put(("line", (mode, f"НЕОЖИДАННАЯ ОШИБКА: {exc}")))
                 code = importer.FAILED_TO_START
-            self.queue.put(("done", code))
+            self.queue.put(("done", (mode, code)))
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _begin_run(self, mode, text):
+        self.busy = True
+        self._refresh_mode()
+        self._set_run_status(mode, text)
+        self.workspaces[mode].log.clear()
+        self._write_log("", clear=True)
+
+    def _set_run_status(self, mode, text, color=theme.MUTED):
+        self.workspaces[mode].status = text, color
+        if mode == self._active_mode:
+            self._show_run_status(mode)
+
+    def _show_run_status(self, mode):
+        text, color = self.workspaces[mode].status
+        self.status.set(text)
+        self.status_label.configure(foreground=color)
+
+    def _write_log(self, text, *, clear=False):
+        self.log_text.configure(state="normal")
+        if clear:
+            self.log_text.delete("1.0", "end")
+        self.log_text.insert("end", text)
+        self.log_text.see("end")
+        self.log_text.configure(state="disabled")
 
     def _poll(self):
         try:
             while True:
                 kind, payload = self.queue.get_nowait()
                 if kind == "line":
-                    self.log_text.configure(state="normal")
-                    self.log_text.insert("end", payload + "\n")
-                    self.log_text.see("end")
-                    self.log_text.configure(state="disabled")
+                    mode, line = payload
+                    self.workspaces[mode].log.append(line)
+                    if mode == self._active_mode:
+                        self._write_log(line + "\n")
                 elif kind == "done":
+                    mode, code = payload
                     self.busy = False
-                    self.run_button.configure(state="normal")
-                    text, color = _STATUS.get(payload, ("Завершено", "#374151"))
-                    self.status.set(text)
-                    self.status_label.configure(foreground=color)
+                    self._refresh_mode()
+                    self._set_run_status(mode, *_STATUS.get(code, ("Завершено", theme.MUTED)))
                 elif kind == "lookups":
-                    self.positions, self.groups = payload
-                    self.c_pos.configure(values=sorted({n for _, n in self.positions if n}))
-                    self.c_grp.configure(values=sorted({n for _, n in self.groups if n}))
+                    request, lookups = payload
+                    if request == self._lookup_request:
+                        self._set_lookups(*lookups)
                 elif kind == "lookups_error":
-                    message, show = payload
-                    self.status.set(f"Не удалось получить должности/группы: {message}")
-                    self.status_label.configure(foreground="#b45309")
-                    if show:
-                        messagebox.showerror("Списки", message)
+                    request, message, show = payload
+                    if request == self._lookup_request:
+                        self.lookup_status.set("Списки недоступны")
+                        if show:
+                            messagebox.showerror("Списки", message)
         except queue.Empty:
             pass
         self.root.after(80, self._poll)
