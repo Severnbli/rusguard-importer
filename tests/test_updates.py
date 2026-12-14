@@ -18,7 +18,7 @@ import updates
 class UpdateTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
+        self.addCleanup(self.clean_temp, temp)
         self.directory = Path(temp.name)
         self.target = self.directory / "RusGuardImporter"
         self.target.write_bytes(b"old executable")
@@ -26,6 +26,19 @@ class UpdateTests(unittest.TestCase):
         self.contents = b"new executable"
         self.url = f"{updates.RELEASES_URL}/download/v1.10.0/{self.installation.asset_name}"
         self.asset = updates.Asset(self.url, len(self.contents), hashlib.sha256(self.contents).hexdigest())
+
+    @staticmethod
+    def clean_temp(temp):
+        # Windows can keep the directory open until the restarted test executable exits.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                temp.cleanup()
+                return
+            except PermissionError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.1)
 
     def check_release(self, version, **overrides):
         asset = {
