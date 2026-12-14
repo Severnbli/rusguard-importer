@@ -26,6 +26,7 @@ import sheets
 import theme
 from keys import KEY_FORMATS, format_key, parse_keys, reformat_keys
 from sheets import Entry
+from update_panel import UpdatePanel
 
 _MODES = {
     sheets.MODE_NEW: "Создание",
@@ -249,6 +250,7 @@ class App:
         self._build_main(main_tab)
         self._build_setup(setup_tab)
         self._load_lookups_async()
+        root.protocol("WM_DELETE_WINDOW", self._on_close)
         root.after(80, self._poll)
 
     @property
@@ -826,6 +828,9 @@ class App:
         ttk.Combobox(keys_box, textvariable=self.default_format, values=list(KEY_FORMATS.values()),
                      state="readonly", width=15).grid(row=0, column=1, sticky="ew")
 
+        self.update_panel = UpdatePanel(preferences, self.root, self._confirm_update)
+        self.update_panel.pack(fill="x", pady=(0, pad(12)))
+
         row = ttk.Frame(tab)
         row.grid(row=1, column=0, columnspan=2, sticky="ew")
         ttk.Button(row, text="Сохранить", style="Accent.TButton", command=self._on_save_settings).pack(side="left")
@@ -838,6 +843,21 @@ class App:
         cfg.update({k: v.get().strip() if k != "password" else v.get() for k, v in self.vars.items()})
         cfg["key_format"] = next(k for k, v in KEY_FORMATS.items() if v == self.default_format.get())
         return cfg
+
+    def _confirm_update(self, tag: str) -> bool:
+        if self.busy:
+            messagebox.showinfo("Обновления", "Дождитесь завершения операции.", parent=self.root)
+            return False
+        details = [f"Установить {tag}? Приложение перезапустится после загрузки."]
+        if any(workspace.entries for workspace in self.workspaces.values()):
+            details.append("Текущие списки профилей будут очищены при перезапуске.")
+        if self._collect_settings() != self.cfg:
+            details.append("Несохранённые настройки будут потеряны.")
+        return messagebox.askyesno("Обновления", "\n\n".join(details), parent=self.root)
+
+    def _on_close(self):
+        if not self.update_panel.cancel_download():
+            self.root.destroy()
 
     def _on_save_settings(self):
         cfg = self._collect_settings()
