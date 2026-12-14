@@ -10,6 +10,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY src ./src
 COPY templates ./templates
+ARG APP_VERSION=dev
+RUN printf '%s\n' "$APP_VERSION" > build-version.txt
 
 ENV HOME=/data
 WORKDIR /app/src

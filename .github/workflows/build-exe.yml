@@ -7,6 +7,14 @@ on:
       - main
     paths:
       - 'src/**'
+      - 'tests/**'
+      - 'templates/**'
+      - 'requirements.txt'
+      - '.github/workflows/build-exe.yml'
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/**'
       - 'templates/**'
       - 'requirements.txt'
       - '.github/workflows/build-exe.yml'
@@ -30,6 +38,11 @@ jobs:
 
       - name: Install dependencies
         run: pip install -r requirements.txt pyinstaller
+
+      - name: Test updater
+        env:
+          PYTHONPATH: src
+        run: python -m unittest discover -s tests -v
 
       - name: Build exe
         run: >

@@ -25,12 +25,18 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt pyinstaller
 
+      - name: Record release version
+        env:
+          RELEASE_VERSION: ${{ github.ref_name }}
+        run: Set-Content -Path build-version.txt -Value $env:RELEASE_VERSION -Encoding utf8
+
       - name: Build exe
         run: >
           pyinstaller --noconfirm --onefile --windowed
           --name RusGuardImporter
           --paths src
           --add-data "templates;templates"
+          --add-data "build-version.txt;."
           src/app.py
 
       - name: Upload artifact
@@ -76,6 +82,7 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: APP_VERSION=${{ github.ref_name }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
