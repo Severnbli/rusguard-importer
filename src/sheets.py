@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -15,7 +16,7 @@ from typing import Optional
 from openpyxl import load_workbook
 from openpyxl.worksheet.datavalidation import DataValidation
 
-from keys import parse_keys
+from keys import format_key, parse_keys
 
 # в собранном PyInstaller-приложении ресурсы распакованы в sys._MEIPASS
 BASE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
@@ -87,6 +88,42 @@ def split_fio(fullname: str):
 
 def normalize_name(text: str) -> str:
     return re.sub(r"\s+", " ", str(text).strip()).lower()
+
+
+def transfer_entries(destination: list[Entry], selected: list[Entry], mode: str,
+                     source_format: str, target_format: str, action: str) -> list[Entry]:
+    """Copy profiles between workspaces, preserving database identity outside creation mode."""
+    copied = []
+    for source in selected:
+        entry = deepcopy(source)
+        if source_format != target_format:
+            numbers, errors = parse_keys(entry.keys, source_format)
+            if errors:
+                raise ValueError(f"{entry.fullname}: {', '.join(errors)}")
+            entry.keys = ", ".join(format_key(number, target_format) for number in numbers)
+        if mode == MODE_NEW:
+            entry = Entry(fullname=entry.fullname, keys=entry.keys, position=entry.position,
+                          group=entry.group, photo=entry.photo)
+        copied.append(entry)
+
+    if action == "replace":
+        return copied
+
+    def identity(entry):
+        if entry.employee_id:
+            return ("id", entry.employee_id)
+        return ("name", normalize_name(entry.fullname))
+
+    result = list(destination)
+    indices = {identity(entry): index for index, entry in enumerate(result)}
+    for entry in copied:
+        key = identity(entry)
+        if key not in indices:
+            indices[key] = len(result)
+            result.append(entry)
+        elif action == "update":
+            result[indices[key]] = entry
+    return result
 
 
 # ----------------------------------------------------------------------

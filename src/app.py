@@ -58,6 +58,66 @@ class Workspace:
     log: list[str] = field(default_factory=list)
 
 
+def _people(entries):
+    return [entry for entry in entries if entry.fullname.strip() and not entry.fullname.strip().startswith("#")]
+
+
+class WorkspaceImportDialog(tk.Toplevel):
+    def __init__(self, parent, sources):
+        super().__init__(parent)
+        self.title("Импорт из другого режима")
+        self.transient(parent)
+        self.configure(background=theme.BG)
+        self.sources = sources
+        self.result = None
+        self.source = tk.StringVar(value=next(iter(sources)))
+        self.action = tk.StringVar(value="append")
+
+        body = ttk.Frame(self, padding=12)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="Режим-источник").pack(anchor="w")
+        names = ttk.Combobox(body, values=list(sources), textvariable=self.source, state="readonly")
+        names.pack(fill="x", pady=(4, 8))
+        names.bind("<<ComboboxSelected>>", lambda event: self._fill())
+        ttk.Label(body, text="Выберите сотрудников").pack(anchor="w")
+        rows = ttk.Frame(body)
+        rows.pack(fill="both", expand=True, pady=4)
+        self.listbox = tk.Listbox(rows, selectmode="extended", exportselection=False, width=65, height=12)
+        scrollbar = ttk.Scrollbar(rows, orient="vertical", command=self.listbox.yview)
+        self.listbox.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        self.listbox.pack(side="left", fill="both", expand=True)
+        ttk.Button(body, text="Выделить всех", command=lambda: self.listbox.selection_set(0, "end")).pack(anchor="w")
+
+        for value, label in (("append", "Добавить отсутствующих"),
+                             ("replace", "Заменить весь текущий список"),
+                             ("update", "Обновить совпадающих и добавить остальных")):
+            ttk.Radiobutton(body, text=label, value=value, variable=self.action).pack(anchor="w", pady=2)
+
+        buttons = ttk.Frame(body)
+        buttons.pack(fill="x", pady=(8, 0))
+        ttk.Button(buttons, text="Импортировать", style="Accent.TButton", command=self._accept).pack(side="right")
+        ttk.Button(buttons, text="Отмена", command=self.destroy).pack(side="right", padx=6)
+        self._fill()
+        self.grab_set()
+        self.listbox.focus_set()
+
+    def _fill(self):
+        self.listbox.delete(0, "end")
+        for entry in self.sources[self.source.get()][1]:
+            self.listbox.insert("end", f"{entry.fullname} – {entry.position}" if entry.position else entry.fullname)
+        self.listbox.selection_set(0, "end")
+
+    def _accept(self):
+        mode, entries = self.sources[self.source.get()]
+        selected = [entries[index] for index in self.listbox.curselection()]
+        if not selected:
+            messagebox.showinfo("Импорт", "Выберите сотрудников.", parent=self)
+            return
+        self.result = mode, selected, self.action.get()
+        self.destroy()
+
+
 class SearchDialog(tk.Toplevel):
     """Поиск сотрудников по ФИО, ключу или по группе."""
 
@@ -309,6 +369,8 @@ class App:
         self.row_count = tk.StringVar()
         ttk.Label(table_head, textvariable=self.row_count, style="CardMuted.TLabel").pack(
             side="left", padx=pad(12))
+        self.btn_transfer = ttk.Button(table_head, text="Из другого режима…", command=self._on_transfer)
+        self.btn_transfer.pack(side="left")
         self.lookup_status = tk.StringVar()
         ttk.Label(table_head, textvariable=self.lookup_status, style="CardMuted.TLabel").pack(side="right")
 
@@ -491,6 +553,7 @@ class App:
             self.tree.see(str(select))
         self.row_count.set(f"Строк: {len(self.entries)}")
         self.btn_clear_all.configure(state="normal" if self.entries else "disabled")
+        self.btn_transfer.configure(state="normal" if self._transfer_sources() else "disabled")
         if self.entries:
             self.empty_hint.place_forget()
         else:
@@ -607,6 +670,33 @@ class App:
         self.entries.append(Entry())
         self._rebuild_tree(select=len(self.entries) - 1)
         self.e_name.focus_set()
+
+    def _transfer_sources(self):
+        sources = {}
+        for mode, workspace in self.workspaces.items():
+            if mode != self._active_mode:
+                people = _people(workspace.entries)
+                if people:
+                    sources[_MODES[mode]] = (mode, people)
+        return sources
+
+    def _on_transfer(self):
+        sources = self._transfer_sources()
+        if not sources:
+            return
+        dlg = WorkspaceImportDialog(self.root, sources)
+        self.root.wait_window(dlg)
+        if dlg.result is None:
+            return
+        source, selected, action = dlg.result
+        try:
+            entries = sheets.transfer_entries(self.entries, selected, self._active_mode,
+                                              self.workspaces[source].key_format, self._key_format_code(), action)
+        except ValueError as exc:
+            messagebox.showerror("Импорт", str(exc))
+            return
+        self.entries[:] = entries
+        self._rebuild_tree(select=0 if entries else None)
 
     def _on_find(self):
         dlg = SearchDialog(self.root, self.cfg, self._key_format_code(), self.groups)
